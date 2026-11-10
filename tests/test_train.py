@@ -5,6 +5,7 @@ import train as train_module
 from checkpoint import load_checkpoint
 from generate import generate_text
 from generate import main as generate_main
+from model import MultiHeadAttention
 from train import PRESETS, TrainConfig, parse_config, train
 
 CORPUS = "to be or not to be, that is the question.\n" * 100
@@ -33,8 +34,10 @@ def silent(*_args, **_kwargs):
 # --- the training loop -------------------------------------------------------------------
 
 
-def test_training_lowers_the_validation_loss(corpus, tmp_path):
-    history = train(tiny_config(corpus, tmp_path), log=silent)["history"]
+@pytest.mark.parametrize("batched_heads", [False, True], ids=["per-head", "batched-heads"])
+def test_training_lowers_the_validation_loss(corpus, tmp_path, batched_heads):
+    cfg = tiny_config(corpus, tmp_path, batched_heads=batched_heads)
+    history = train(cfg, log=silent)["history"]
     assert [h["iter"] for h in history] == [0, 50, 100]
     assert history[-1]["val"] < history[0]["val"] - 1.0
 
@@ -66,6 +69,16 @@ def test_a_checkpoint_restores_the_exact_model_and_vocabulary(corpus, tmp_path):
         expected, _ = result["model"].eval()(x)
         restored, _ = model(x)
     assert torch.allclose(expected, restored)
+
+
+def test_a_checkpoint_from_before_batched_heads_existed_still_loads(corpus, tmp_path):
+    cfg = tiny_config(corpus, tmp_path, max_iters=1, eval_interval=1)
+    train(cfg, log=silent)
+    ckpt = torch.load(cfg.out, weights_only=True)
+    del ckpt["config"]["batched_heads"]  # what a checkpoint written by an older version looks like
+    torch.save(ckpt, cfg.out)
+    model, _, _ = load_checkpoint(cfg.out)
+    assert isinstance(model.blocks[0].sa, MultiHeadAttention)
 
 
 def test_generate_text_continues_the_prompt(corpus, tmp_path):
@@ -102,6 +115,12 @@ def test_cli_flags_override_the_preset_and_the_rest_of_the_preset_survives():
     assert cfg.model == "bigram" and cfg.max_iters == 7
     assert cfg.learning_rate == PRESETS["bigram"]["learning_rate"]
     assert cfg.out == "checkpoints/bigram.pt"
+
+
+def test_batched_heads_is_off_by_default_and_a_flag_turns_it_on_or_off():
+    assert parse_config(["--preset", "cpu"]).batched_heads is False
+    assert parse_config(["--preset", "cpu", "--batched-heads"]).batched_heads is True
+    assert parse_config(["--preset", "cpu", "--no-batched-heads"]).batched_heads is False
 
 
 def test_the_video_preset_is_the_configuration_from_the_end_of_the_video():

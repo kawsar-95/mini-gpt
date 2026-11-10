@@ -1,4 +1,5 @@
 import math
+from dataclasses import replace
 
 import pytest
 import torch
@@ -6,6 +7,7 @@ import torch
 from model import (
     GPT,
     BigramLanguageModel,
+    CausalSelfAttention,
     GPTConfig,
     Head,
     MultiHeadAttention,
@@ -16,9 +18,15 @@ from model import (
 V = 65  # Tiny Shakespeare has 65 distinct characters
 
 
-@pytest.fixture
-def cfg():
-    return GPTConfig(vocab_size=V, block_size=16, n_embd=32, n_head=4, n_layer=2, dropout=0.0)
+def small_cfg(**overrides):
+    base = dict(vocab_size=V, block_size=16, n_embd=32, n_head=4, n_layer=2, dropout=0.0)
+    return GPTConfig(**{**base, **overrides})
+
+
+@pytest.fixture(params=[False, True], ids=["per-head", "batched-heads"])
+def cfg(request):
+    """GPT-level tests run against both attention implementations."""
+    return small_cfg(batched_heads=request.param)
 
 
 @pytest.fixture
@@ -56,18 +64,44 @@ def test_bigram_without_targets_returns_no_loss(batch):
 # --- attention ---------------------------------------------------------------------------
 
 
-def test_a_head_is_causal(cfg):
+def test_a_head_is_causal():
     torch.manual_seed(0)
-    head = Head(cfg, head_size=8).eval()
+    head = Head(small_cfg(), head_size=8).eval()
     x = torch.randn(2, 16, 32)
     x_future_changed = x.clone()
     x_future_changed[:, 10:] = torch.randn(2, 6, 32)
     assert torch.allclose(head(x)[:, :10], head(x_future_changed)[:, :10], atol=1e-6)
 
 
-def test_multihead_attention_concatenates_heads_back_to_the_embedding_width(cfg):
-    mha = MultiHeadAttention(cfg, num_heads=4, head_size=8)
+def test_multihead_attention_concatenates_heads_back_to_the_embedding_width():
+    mha = MultiHeadAttention(small_cfg(), num_heads=4, head_size=8)
     assert mha(torch.randn(2, 16, 32)).shape == (2, 16, 32)
+
+
+def pack_heads_into_one_matrix(mha, batched):
+    """Copy the weights of separate heads into the batched module's single q/k/v matrix."""
+    with torch.no_grad():
+        qkv = [
+            torch.cat([getattr(head, name).weight for head in mha.heads])
+            for name in ("query", "key", "value")
+        ]
+        batched.c_attn.weight.copy_(torch.cat(qkv))
+        batched.proj.load_state_dict(mha.proj.state_dict())
+
+
+def test_batched_heads_compute_exactly_what_separate_heads_compute():
+    torch.manual_seed(0)
+    cfg = small_cfg()
+    mha = MultiHeadAttention(cfg, cfg.n_head, cfg.n_embd // cfg.n_head).eval()
+    batched = CausalSelfAttention(cfg).eval()
+    pack_heads_into_one_matrix(mha, batched)
+    x = torch.randn(3, 16, cfg.n_embd)
+    assert torch.allclose(mha(x), batched(x), atol=1e-6)
+
+
+def test_the_config_flag_picks_the_attention_implementation(cfg):
+    expected = CausalSelfAttention if cfg.batched_heads else MultiHeadAttention
+    assert isinstance(GPT(cfg).blocks[0].sa, expected)
 
 
 # --- GPT ---------------------------------------------------------------------------------
@@ -98,6 +132,19 @@ def test_gpt_is_causal_end_to_end(cfg):
     assert not torch.allclose(a[:, 10:], b[:, 10:])  # ...but the changed positions react to it
 
 
+def test_there_is_no_communication_across_the_batch_dimension(cfg):
+    # Video note 3: the batch elements are processed completely independently.
+    torch.manual_seed(0)
+    model = GPT(cfg).eval()
+    x = torch.randint(0, V, (3, 16))
+    x_other_row_changed = x.clone()
+    x_other_row_changed[2] = (x[2] + 1) % V
+    with torch.no_grad():
+        a, _ = model(x)
+        b, _ = model(x_other_row_changed)
+    assert torch.allclose(a[:2], b[:2], atol=1e-6)
+
+
 def test_gpt_rejects_context_longer_than_its_block_size(cfg):
     with pytest.raises(ValueError, match="block_size"):
         GPT(cfg)(torch.zeros(1, 17, dtype=torch.long))
@@ -110,14 +157,17 @@ def test_gpt_parameter_count_matches_the_closed_form(cfg):
     assert GPT(cfg).num_params() == expected
 
 
-def test_the_video_configuration_is_the_10_8m_parameter_model():
-    cfg = GPTConfig(vocab_size=V, block_size=256, n_embd=384, n_head=6, n_layer=6, dropout=0.2)
+@pytest.mark.parametrize("batched_heads", [False, True], ids=["per-head", "batched-heads"])
+def test_the_video_configuration_is_the_10_8m_parameter_model(batched_heads):
+    cfg = GPTConfig(
+        vocab_size=V, block_size=256, n_embd=384, n_head=6, n_layer=6, dropout=0.2,
+        batched_heads=batched_heads,
+    )  # fmt: skip
     assert GPT(cfg).num_params() == 10_788_929
 
 
-def test_dropout_is_active_in_train_mode_and_off_in_eval_mode(batch):
-    cfg = GPTConfig(vocab_size=V, block_size=16, n_embd=32, n_head=4, n_layer=2, dropout=0.5)
-    model = GPT(cfg)
+def test_dropout_is_active_in_train_mode_and_off_in_eval_mode(cfg, batch):
+    model = GPT(replace(cfg, dropout=0.5))
     x = batch[0]
     model.train()
     a, _ = model(x)
