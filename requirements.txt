@@ -1,0 +1,5 @@
+# CPU-only machine (small download):  pip install torch --index-url https://download.pytorch.org/whl/cpu
+# NVIDIA GPU / macOS:                 pip install torch
+torch>=2.2
+numpy      # not required, but without it torch prints a warning on import
+pytest>=8  # only needed to run the tests
