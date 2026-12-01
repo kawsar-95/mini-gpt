@@ -175,7 +175,7 @@ def run_ladder(data_path, seeds=(1337, 1338, 1339), steps=None, eval_iters=200, 
                 loss.backward()  # backpropagation
                 optimizer.step()  # update the parameters
             # one careful measurement at the end: the loss averaged over many batches
-            vals.append(estimate_loss(model, splits, cfg, "cpu")["val"])
+            vals.append(estimate_loss(model, splits, cfg.block_size, cfg, "cpu")["val"])
             log(f"{stage.name:<34} seed {seed}: val loss {vals[-1]:.4f}")
         rows.append({
             "name": stage.name, "chapter": stage.chapter, "params": model.num_params(),

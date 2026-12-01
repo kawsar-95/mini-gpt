@@ -147,3 +147,73 @@ def test_train_cli_trains_and_prints_a_sample(corpus, tmp_path, capsys):
     stdout = capsys.readouterr().out
     assert "val loss" in stdout and "--- sample ---" in stdout
     assert out.exists()
+
+
+# --- EX4: learning-rate schedule (warmup + cosine decay) ----------------------------------
+
+
+def test_get_lr_is_constant_when_the_schedule_is_off():
+    cfg = TrainConfig(learning_rate=1e-3)
+    assert train_module.get_lr(0, cfg) == 1e-3
+    assert train_module.get_lr(10_000, cfg) == 1e-3
+
+
+def test_get_lr_warms_up_linearly_then_holds():
+    cfg = TrainConfig(learning_rate=1e-3, warmup_iters=10)
+    assert train_module.get_lr(0, cfg) == pytest.approx(1e-4)
+    assert train_module.get_lr(4, cfg) == pytest.approx(5e-4)
+    assert train_module.get_lr(9, cfg) == pytest.approx(1e-3)
+    assert train_module.get_lr(100, cfg) == pytest.approx(1e-3)  # warmup over, decay is off
+
+
+def test_get_lr_decays_from_peak_to_min_lr_by_cosine():
+    cfg = TrainConfig(learning_rate=1e-3, min_lr=1e-4, warmup_iters=10, lr_decay_iters=100)
+    assert train_module.get_lr(9, cfg) == pytest.approx(1e-3)  # right after warmup: the peak
+    assert train_module.get_lr(11, cfg) < train_module.get_lr(10, cfg)  # starts falling
+    assert train_module.get_lr(60, cfg) == pytest.approx((1e-3 + 1e-4) / 2, rel=1e-2)  # halfway
+    assert train_module.get_lr(109, cfg) == pytest.approx(1e-4, abs=1e-6)  # end of decay
+    assert train_module.get_lr(500, cfg) == pytest.approx(1e-4)  # floors at min_lr after that
+
+
+def test_a_schedule_changes_the_recorded_learning_rate_during_training(corpus, tmp_path):
+    cfg = tiny_config(corpus, tmp_path, warmup_iters=5, lr_decay_iters=95, min_lr=1e-5)
+    history = train(cfg, log=silent)["history"]
+    assert history[0]["lr"] < cfg.learning_rate  # iter 0: still warming up
+    assert history[-1]["lr"] == pytest.approx(1e-5)  # iter 100: decay has reached the floor
+
+
+# --- EX3: resuming a checkpoint to fine-tune on different data ----------------------------
+
+
+def test_resume_continues_training_an_existing_checkpoint_on_new_data(corpus, tmp_path):
+    pretrain_cfg = tiny_config(corpus, tmp_path, out=str(tmp_path / "pretrain.pt"))
+    train(pretrain_cfg, log=silent)  # a small "pretrained" checkpoint to resume from
+
+    finetune_corpus = tmp_path / "finetune.txt"
+    finetune_corpus.write_text(CORPUS)  # only characters already in the pretrained vocabulary
+    finetune_cfg = TrainConfig(
+        data=str(finetune_corpus), out=str(tmp_path / "finetune.pt"), resume=str(tmp_path / "pretrain.pt"),
+        max_iters=20, eval_interval=20, eval_iters=5, learning_rate=1e-4, device="cpu",
+    )  # fmt: skip
+    history = train(finetune_cfg, log=silent)["history"]
+    assert [h["iter"] for h in history] == [0, 20]
+
+    # the fine-tuned checkpoint keeps the pretrained architecture and vocabulary, not finetune_cfg's
+    pretrained_model, pretrained_tokenizer, _ = load_checkpoint(pretrain_cfg.out)
+    finetuned_model, finetuned_tokenizer, _ = load_checkpoint(finetune_cfg.out)
+    assert finetuned_tokenizer.chars == pretrained_tokenizer.chars
+    assert finetuned_model.config == pretrained_model.config
+
+
+def test_resume_rejects_a_character_missing_from_the_pretrained_vocabulary(corpus, tmp_path):
+    pretrain_cfg = tiny_config(corpus, tmp_path, out=str(tmp_path / "pretrain.pt"))
+    train(pretrain_cfg, log=silent)
+
+    finetune_corpus = tmp_path / "finetune.txt"
+    finetune_corpus.write_text(CORPUS + "Z" * 20)  # 'Z' never appeared in the pretraining corpus
+    finetune_cfg = TrainConfig(
+        data=str(finetune_corpus), out=str(tmp_path / "finetune.pt"), resume=str(tmp_path / "pretrain.pt"),
+        max_iters=1, eval_interval=1, device="cpu",
+    )  # fmt: skip
+    with pytest.raises(ValueError, match="'Z'"):
+        train(finetune_cfg, log=silent)

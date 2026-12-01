@@ -3,4 +3,5 @@ __pycache__/
 .pytest_cache/
 checkpoints/
 data/input.txt
+data/ex3/*.txt
 *.pt

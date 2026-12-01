@@ -24,7 +24,7 @@ python train.py --preset bigram     # baseline: val loss 4.7 -> 2.5 in ~10 s
 python train.py --preset cpu        # small GPT for a laptop CPU: ~8 min, val loss ~1.56
 python ladder.py --seeds 1          # the video's build-up, rung by rung, next to its numbers
 python generate.py checkpoints/cpu.pt --prompt "ROMEO:" --temperature 0.8 --top-k 40
-pytest -q                           # 83 tests, ~7 s
+pytest -q                           # 89 tests, ~8 s
 ```
 
 `train.py` downloads Tiny Shakespeare to `data/input.txt` on first use. A checkpoint (weights,
@@ -70,6 +70,14 @@ presets), `generate.py` (sampling CLI), `checkpoint.py` (save/load; the video ne
 `video` is the configuration at the end of the video (the hyperparameters match the `gpt.py` in
 Karpathy's `ng-video-lecture` repo). Any setting can be overridden:
 `python train.py --preset cpu --max-iters 1000 --n-layer 2`.
+
+Two more flags, both opt-in (off by default, so they change nothing unless used):
+
+- `--resume CHECKPOINT` fine-tunes an existing checkpoint instead of training from scratch (EX3):
+  the architecture and vocabulary come from the checkpoint, and `--data`/`--learning-rate`/
+  `--max-iters` apply to the continued run. See the EX3 entry under Exercises for a worked example.
+- `--warmup-iters N --lr-decay-iters M [--min-lr X]` ramps the learning rate up over `N` steps,
+  then cosine-decays it to `X` over the next `M` steps (EX4; see that entry for measured results).
 
 ## Results
 
@@ -149,27 +157,52 @@ interleaved, machine load about 7) and 9.2 to 8.3 s for one step of the `video` 
 3-10% across my measurements. An earlier version of this README predicted a bigger win from fewer
 small matmuls; that was wrong.
 
-**`video`** was not trained: one step took 7.6 s on a quiet machine and up to 14 s under load, so
-5,000 steps would take roughly 10 to 19 hours (extrapolated from single steps). Use a GPU
-(`pick_device` prefers CUDA, then Apple MPS). It was smoke-tested on CPU (builds, evaluates,
-checkpoints, samples). The CUDA and MPS paths are untested because this machine has neither.
+**`video`** is now training in the background on this machine (started for this change; `--preset
+video --out checkpoints/video.pt`, log in `checkpoints/video-train.log`): one step took 7.6 s on a
+quiet machine and up to 14 s under load, so 5,000 steps take roughly 10 to 19 hours (extrapolated
+from single steps) -- it is not expected to finish within one working session. Use a GPU
+(`pick_device` prefers CUDA, then Apple MPS) for a real run. It was smoke-tested on CPU (builds,
+evaluates, checkpoints, samples) before that; the CUDA and MPS paths are untested because this
+machine has neither.
 
 ## Exercises from the video
 
 - **EX1** One class for all heads, treating heads as a batch dimension: done, as `--batched-heads`
   (see Results for the measured speed-up).
-- **EX2** Your own data: `python train.py --data my_text.txt`. The vocabulary is built from the file.
-  It needs more than `10 * block_size` characters, since the 10% validation split must be longer
-  than one context. Not tried beyond the tests.
-- **EX3** Pretrain on a much larger text, then fine-tune on Shakespeare with a lower learning rate.
-  Not done.
+- **EX2** Your own data: `python train.py --data my_text.txt`. The vocabulary is built from the
+  file. It needs more than `10 * block_size` characters, since the 10% validation split must be
+  longer than one context. Tried on Tolstoy's *War and Peace* (3.2M characters, an English
+  translation from Project Gutenberg, 78 distinct characters -- a different vocabulary than
+  Shakespeare's 65), `cpu` preset, 500 steps: val loss 4.45 -> 1.67 (`python train.py --preset cpu
+  --data data/ex3/war_and_peace.txt`, log in `checkpoints/ex2-train.log`). Same pipeline, same
+  code path, different book.
+- **EX3** Pretrain on a much larger text, then fine-tune on Shakespeare with a lower learning
+  rate. Done via `train.py --resume CHECKPOINT`: it keeps that checkpoint's architecture and
+  vocabulary, and continues training on `--data` with (normally lower) `--learning-rate`; the
+  fine-tuning text must only use characters already in the checkpoint's vocabulary
+  (`examples/ex3_pretrain_on_union_vocab.py` builds that vocabulary as the union of the
+  pretraining and fine-tuning texts, so this holds by construction). Measured: a `cpu`-sized GPT
+  pretrained on *War and Peace* for 1,000 steps (val loss 4.37 -> 1.49), then fine-tuned on
+  Shakespeare for 500 steps at `--learning-rate 1e-4`, reaches val loss 1.69 -- starting from 2.40
+  at step 0, already far below the ~4.2 a random model starts at, because the pretrained weights
+  already encode English spelling and syntax. The same 500 steps from scratch on Shakespeare (no
+  pretraining, `cpu` preset's own `1e-3` learning rate) only reach 1.85. So at equal fine-tuning
+  budget, pretraining on an unrelated, 3x larger corpus is worth about 0.16 val loss here.
+  Commands and logs: `checkpoints/ex3-pretrain.log`, `checkpoints/ex3-finetune.log`,
+  `checkpoints/ex3-scratch-baseline.log`.
 - **EX4** Implement one more feature from a transformer paper and see whether val loss improves.
-  Not done.
+  Done: linear warmup then cosine decay of the learning rate (GPT-3, Brown et al. 2020, section
+  2.1; also nanoGPT's default), as `get_lr` in `train.py`, controlled by `--warmup-iters` and
+  `--lr-decay-iters` (both 0 by default, which reproduces the video's single constant learning
+  rate -- the feature is opt-in and does not change any existing default or test). Measured on
+  the `cpu` preset, full 3,000 steps, same seed: `--warmup-iters 100 --lr-decay-iters 2900
+  --min-lr 1e-4` reaches val loss 1.5107, against 1.5520 for the constant-lr run already in
+  Results above -- about 0.041 better for free. Log: `checkpoints/ex4-with-schedule.log`.
 
 ## Tests
 
-`pytest -q` runs 83 tests in about 7 s: `test_data` 9, `test_attention_tricks` 7, `test_model` 39,
-`test_train` 14, `test_ladder` 14. The model and training tests run against both attention
+`pytest -q` runs 89 tests in about 8 s: `test_data` 9, `test_attention_tricks` 7, `test_model` 39,
+`test_train` 20, `test_ladder` 14. The model and training tests run against both attention
 implementations. They check, among other things:
 
 - the tokenizer round-trips and batch targets are the inputs shifted by one;
