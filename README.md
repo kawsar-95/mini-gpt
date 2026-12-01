@@ -24,7 +24,7 @@ python train.py --preset bigram     # baseline: val loss 4.7 -> 2.5 in ~10 s
 python train.py --preset cpu        # small GPT for a laptop CPU: ~8 min, val loss ~1.56
 python ladder.py --seeds 1          # the video's build-up, rung by rung, next to its numbers
 python generate.py checkpoints/cpu.pt --prompt "ROMEO:" --temperature 0.8 --top-k 40
-pytest -q                           # 89 tests, ~8 s
+pytest -q                           # 89 tests, ~8 s quiet, 20-30 s while something else trains
 ```
 
 `train.py` downloads Tiny Shakespeare to `data/input.txt` on first use. A checkpoint (weights,
@@ -201,9 +201,11 @@ machine has neither.
 
 ## Tests
 
-`pytest -q` runs 89 tests in about 8 s: `test_data` 9, `test_attention_tricks` 7, `test_model` 39,
-`test_train` 20, `test_ladder` 14. The model and training tests run against both attention
-implementations. They check, among other things:
+`pytest -q` runs 89 tests in about 8 s on a quiet machine, 20-30 s with the `video` preset training
+in the background (measured both ways while writing this): `test_data` 9, `test_attention_tricks`
+7, `test_model` 39, `test_train` 20, `test_ladder` 14 -- all four counts reconfirmed with `pytest
+--collect-only`. The model and training tests run against both attention implementations. They
+check, among other things:
 
 - the tokenizer round-trips and batch targets are the inputs shifted by one;
 - the four attention versions agree (loops = matmul = masked softmax) and self-attention weights are
