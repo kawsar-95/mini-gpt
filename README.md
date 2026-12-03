@@ -24,11 +24,24 @@ python train.py --preset bigram     # baseline: val loss 4.7 -> 2.5 in ~10 s
 python train.py --preset cpu        # small GPT for a laptop CPU: ~8 min, val loss ~1.56
 python ladder.py --seeds 1          # the video's build-up, rung by rung, next to its numbers
 python generate.py checkpoints/cpu.pt --prompt "ROMEO:" --temperature 0.8 --top-k 40
-pytest -q                           # 89 tests, ~8 s quiet, 20-30 s while something else trains
+pytest -q                           # 96 tests, ~8 s quiet, slower while something else trains
 ```
 
 `train.py` downloads Tiny Shakespeare to `data/input.txt` on first use. A checkpoint (weights,
 config and vocabulary) is written at every evaluation, so `generate.py` works on a run in progress.
+
+## UI
+
+`python ui.py` serves a small local web page at `http://127.0.0.1:8000` (`--port` to change it):
+pick a checkpoint from a dropdown (every `checkpoints/*.pt`, with its parameter count, step and val
+loss), type a prompt, drag the length/temperature/top-k sliders, click Generate. It is a thin
+wrapper around `generate_text()` from `generate.py` -- same sampling, same code path as the CLI,
+just without typing a command for every attempt. Zero new dependencies: the whole web stack is the
+standard library's `http.server`, in keeping with the rest of the repo. It notices when a
+checkpoint's file changes (a training run overwriting it at every evaluation) and reloads it, so
+you can refresh and watch a model's samples improve while it trains. `--host`, `--port`,
+`--checkpoints-dir` and `--device` are the only flags; it binds to `127.0.0.1` only by design,
+since there is no authentication.
 
 ## Reading the code
 
@@ -56,8 +69,9 @@ captions only where the captions are wrong ("Brak down" for "bring down") or con
 | 01:48:53 ChatGPT, GPT-3, pretraining vs finetuning, RLHF | the closing discussion; no code in this repo |
 
 Files: `data.py` (tokenizer, split, batches), `model.py` (all models), `train.py` (training loop and
-presets), `generate.py` (sampling CLI), `checkpoint.py` (save/load; the video never saves a model),
-`attention_tricks.py` (demo), `ladder.py` (build-up table), `tests/`.
+presets), `generate.py` (sampling CLI), `ui.py` (local web UI around `generate.py`),
+`checkpoint.py` (save/load; the video never saves a model), `attention_tricks.py` (demo),
+`ladder.py` (build-up table), `tests/`.
 
 ## Presets
 
@@ -201,11 +215,12 @@ machine has neither.
 
 ## Tests
 
-`pytest -q` runs 89 tests in about 8 s on a quiet machine, 20-30 s with the `video` preset training
-in the background (measured both ways while writing this): `test_data` 9, `test_attention_tricks`
-7, `test_model` 39, `test_train` 20, `test_ladder` 14 -- all four counts reconfirmed with `pytest
---collect-only`. The model and training tests run against both attention implementations. They
-check, among other things:
+`pytest -q` runs 96 tests: ~8 s on a quiet machine, a little over 2 minutes just now with the
+`video` preset training in the background and a browser automation session also active --
+training/UI/test work all compete for the same CPU cores, so expect it to track whatever else is
+running. Breakdown, reconfirmed with `pytest --collect-only`: `test_data` 9, `test_attention_tricks`
+7, `test_model` 39, `test_train` 20, `test_ladder` 14, `test_ui` 7. The model and training tests
+run against both attention implementations. They check, among other things:
 
 - the tokenizer round-trips and batch targets are the inputs shifted by one;
 - the four attention versions agree (loops = matmul = masked softmax) and self-attention weights are
