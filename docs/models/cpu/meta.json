@@ -1,0 +1,8 @@
+{
+  "kind": "gpt",
+  "block_size": 64,
+  "vocab_size": 65,
+  "step": 3000,
+  "val_loss": 1.5519648790359497,
+  "source_checkpoint": "checkpoints/cpu.pt"
+}

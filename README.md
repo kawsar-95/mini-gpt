@@ -24,7 +24,7 @@ python train.py --preset bigram     # baseline: val loss 4.7 -> 2.5 in ~10 s
 python train.py --preset cpu        # small GPT for a laptop CPU: ~8 min, val loss ~1.56
 python ladder.py --seeds 1          # the video's build-up, rung by rung, next to its numbers
 python generate.py checkpoints/cpu.pt --prompt "ROMEO:" --temperature 0.8 --top-k 40
-pytest -q                           # 96 tests, ~8 s quiet, slower while something else trains
+pytest -q                           # 100 tests, ~9 s quiet, slower while something else trains
 ```
 
 `train.py` downloads Tiny Shakespeare to `data/input.txt` on first use. A checkpoint (weights,
@@ -42,6 +42,34 @@ checkpoint's file changes (a training run overwriting it at every evaluation) an
 you can refresh and watch a model's samples improve while it trains. `--host`, `--port`,
 `--checkpoints-dir` and `--device` are the only flags; it binds to `127.0.0.1` only by design,
 since there is no authentication.
+
+## Live demo (GitHub Pages)
+
+`ui.py` needs Python and torch, so it cannot run on GitHub Pages (static files only, no server).
+`docs/` is a second, independent front end that can: `export_onnx.py` exports a trained
+checkpoint's forward pass to ONNX, and `docs/index.html` runs it client-side with
+[onnxruntime-web](https://onnxruntime.ai/) (WebAssembly) -- no backend, no data leaves the
+browser. Only the forward pass (token+position embeddings through to logits) is exported; the
+sampling loop (temperature, top-k, softmax, multinomial) is reimplemented in `docs/index.html`'s
+JavaScript, the same formulas as `LanguageModel.generate` in `model.py`.
+
+```bash
+uv pip install onnx onnxruntime onnxscript   # only for export_onnx.py; nothing else needs them
+python export_onnx.py checkpoints/cpu.pt docs/models/cpu
+python -m http.server 8000 --directory docs  # try it locally before trusting it to Pages
+```
+
+Three models are checked into `docs/models/`: `cpu` (Shakespeare), `war_and_peace` (EX2's model,
+a different vocabulary), `bigram` (the lookup-table baseline, for contrast). Each is a self-
+contained `model.onnx` plus `vocab.json` (the character list) and `meta.json` (block_size, step,
+val loss, shown in the page). Verified both numerically (`tests/test_export_onnx.py`: ONNX output
+matches PyTorch to 1e-3 for every sequence length from 1 to block_size) and by actually driving a
+browser through the page.
+
+To publish: push `docs/` to the repo and enable Pages (Settings -> Pages -> Deploy from a branch
+-> `main` / `/docs`). A seed in the page is reproducible only within that page's own small
+JavaScript PRNG -- it has no relationship to PyTorch's RNG, so it will not reproduce `generate.py`
+or `ui.py`'s output for the same seed.
 
 ## Reading the code
 
@@ -70,8 +98,9 @@ captions only where the captions are wrong ("Brak down" for "bring down") or con
 
 Files: `data.py` (tokenizer, split, batches), `model.py` (all models), `train.py` (training loop and
 presets), `generate.py` (sampling CLI), `ui.py` (local web UI around `generate.py`),
-`checkpoint.py` (save/load; the video never saves a model), `attention_tricks.py` (demo),
-`ladder.py` (build-up table), `tests/`.
+`export_onnx.py` + `docs/` (static client-side demo for GitHub Pages), `checkpoint.py` (save/load;
+the video never saves a model), `attention_tricks.py` (demo), `ladder.py` (build-up table),
+`tests/`.
 
 ## Presets
 
@@ -215,12 +244,13 @@ machine has neither.
 
 ## Tests
 
-`pytest -q` runs 96 tests: ~8 s on a quiet machine, a little over 2 minutes just now with the
+`pytest -q` runs 100 tests: ~9 s on a quiet machine, a little over 2 minutes just now with the
 `video` preset training in the background and a browser automation session also active --
 training/UI/test work all compete for the same CPU cores, so expect it to track whatever else is
 running. Breakdown, reconfirmed with `pytest --collect-only`: `test_data` 9, `test_attention_tricks`
-7, `test_model` 39, `test_train` 20, `test_ladder` 14, `test_ui` 7. The model and training tests
-run against both attention implementations. They check, among other things:
+7, `test_model` 39, `test_train` 20, `test_ladder` 14, `test_ui` 7, `test_export_onnx` 4 (skipped
+if `onnx`/`onnxruntime` are not installed). The model and training tests run against both
+attention implementations. They check, among other things:
 
 - the tokenizer round-trips and batch targets are the inputs shifted by one;
 - the four attention versions agree (loops = matmul = masked softmax) and self-attention weights are

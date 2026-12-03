@@ -1,0 +1,8 @@
+{
+  "kind": "bigram",
+  "block_size": 1,
+  "vocab_size": 65,
+  "step": 3000,
+  "val_loss": 2.489734649658203,
+  "source_checkpoint": "checkpoints/bigram.pt"
+}

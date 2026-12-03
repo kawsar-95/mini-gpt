@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mini-gpt (client-side demo)</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 2rem; min-height: 100vh;
+    background: #16161d; color: #e8e6e3;
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  main { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 1.3rem; margin: 0 0 .25rem; }
+  .sub { color: #9a978f; margin: 0 0 .4rem; font-size: .9rem; }
+  .sub a { color: #7aa2f7; }
+  .banner {
+    background: #232330; border: 1px solid #3a3a48; border-radius: 6px; padding: .6rem .8rem;
+    font-size: .8rem; color: #b7b4ac; margin: 1rem 0 1.5rem;
+  }
+  label { display: block; font-size: .8rem; color: #b7b4ac; margin: 1rem 0 .3rem; }
+  textarea, select, input[type=text] {
+    width: 100%; background: #232330; color: #e8e6e3; border: 1px solid #3a3a48;
+    border-radius: 6px; padding: .55rem .65rem; font: inherit;
+  }
+  textarea { font-family: ui-monospace, "SF Mono", Menlo, monospace; resize: vertical; min-height: 4rem; }
+  .row { display: flex; gap: 1rem; flex-wrap: wrap; }
+  .row > div { flex: 1; min-width: 140px; }
+  input[type=range] { width: 100%; }
+  .rangeval { color: #9a978f; font-size: .8rem; float: right; }
+  button {
+    margin-top: 1.3rem; background: #5b5bd6; color: white; border: none; border-radius: 6px;
+    padding: .65rem 1.4rem; font: inherit; font-weight: 600; cursor: pointer;
+  }
+  button:disabled { background: #3a3a48; color: #9a978f; cursor: wait; }
+  #ckpt-meta { color: #9a978f; font-size: .8rem; margin-top: .3rem; min-height: 1.1em; }
+  pre#out {
+    white-space: pre-wrap; word-wrap: break-word; background: #0f0f14; border: 1px solid #3a3a48;
+    border-radius: 6px; padding: 1rem; margin-top: 1.5rem; min-height: 3rem;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .85rem;
+  }
+  .prompt-span { color: #7aa2f7; }
+  #err { color: #f7768e; margin-top: .6rem; font-size: .85rem; display: none; }
+  .label-row { display: flex; justify-content: space-between; align-items: center; }
+  footer { margin-top: 2rem; color: #6d6a62; font-size: .75rem; }
+  footer a { color: #6d6a62; }
+</style>
+</head>
+<body>
+<main>
+  <h1>mini-gpt</h1>
+  <p class="sub">Character-level GPT, from
+    <a href="https://github.com/kawsar-95/mini-gpt">kawsar-95/mini-gpt</a>, following Andrej
+    Karpathy's "Let's build GPT". This page runs entirely in your browser via WebAssembly
+    (<a href="https://onnxruntime.ai/">onnxruntime-web</a>) -- nothing is sent to a server.</p>
+  <p class="banner">
+    These are tiny models (0.8-10M parameters, Shakespeare or similar) trained for an afternoon,
+    not a chatbot: they produce grammatically plausible but mostly meaningless text, one
+    character at a time. See the repo's README for what each model actually is.
+  </p>
+
+  <label for="model">Model</label>
+  <select id="model"></select>
+  <div id="ckpt-meta">loading model list...</div>
+
+  <label for="prompt">Prompt (leave empty to start from scratch)</label>
+  <textarea id="prompt" placeholder="ROMEO:"></textarea>
+
+  <div class="row">
+    <div>
+      <div class="label-row"><label style="margin:0">Length</label><span class="rangeval" id="len-val">300</span></div>
+      <input type="range" id="len" min="20" max="1000" step="20" value="300">
+    </div>
+    <div>
+      <div class="label-row"><label style="margin:0">Temperature</label><span class="rangeval" id="temp-val">0.8</span></div>
+      <input type="range" id="temp" min="0.1" max="1.5" step="0.05" value="0.8">
+    </div>
+    <div>
+      <div class="label-row"><label style="margin:0">Top-k (0 = off)</label><span class="rangeval" id="topk-val">40</span></div>
+      <input type="range" id="topk" min="0" max="65" step="1" value="40">
+    </div>
+  </div>
+
+  <label for="seed">Seed (optional; reproducible only within this browser/page)</label>
+  <input type="text" id="seed" placeholder="e.g. 1337">
+
+  <button id="go" onclick="generate()">Generate</button>
+  <div id="err"></div>
+  <pre id="out"></pre>
+
+  <footer>
+    Forward pass only is exported to ONNX (<code>export_onnx.py</code>); sampling (temperature,
+    top-k, softmax, multinomial) is reimplemented here in JS, the same formulas as
+    <code>LanguageModel.generate</code> in <code>model.py</code>.
+  </footer>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.min.js"></script>
+<script>
+ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
+
+// Static registry of exported models (docs/models/<dir>/{model.onnx,vocab.json,meta.json}).
+const MODELS = [
+  { dir: "cpu", label: "cpu -- Shakespeare" },
+  { dir: "war_and_peace", label: "cpu -- War and Peace" },
+  { dir: "bigram", label: "bigram -- Shakespeare (lookup table, no attention)" },
+];
+
+const $ = (id) => document.getElementById(id);
+['len', 'temp', 'topk'].forEach((id) => {
+  $(id).addEventListener('input', () => $(id + '-val').textContent = $(id).value);
+});
+
+// mulberry32: a tiny seedable PRNG, so "seed" is reproducible within this page. It has no
+// relationship to PyTorch's RNG -- the same seed will NOT reproduce train.py/generate.py's
+// output, only repeat *this page's* output if you generate twice with the same seed.
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let rng = Math.random;
+
+const _cache = {}; // dir -> {session, vocab, stoi, meta}
+
+async function loadModel(dir) {
+  if (_cache[dir]) return _cache[dir];
+  const base = `models/${dir}/`;
+  const [vocab, meta] = await Promise.all([
+    fetch(base + "vocab.json").then(r => r.json()),
+    fetch(base + "meta.json").then(r => r.json()),
+  ]);
+  const session = await ort.InferenceSession.create(base + "model.onnx", {
+    executionProviders: ["wasm"],
+  });
+  const stoi = new Map(vocab.map((c, i) => [c, i]));
+  const entry = { session, vocab, stoi, meta };
+  _cache[dir] = entry;
+  return entry;
+}
+
+function populateModelSelect() {
+  const sel = $('model');
+  sel.innerHTML = '';
+  for (const m of MODELS) {
+    const opt = document.createElement('option');
+    opt.value = m.dir;
+    opt.textContent = m.label;
+    sel.appendChild(opt);
+  }
+}
+
+async function showMeta() {
+  const dir = $('model').value;
+  $('ckpt-meta').textContent = 'loading...';
+  try {
+    const { meta, vocab } = await loadModel(dir);
+    const bits = [`${meta.kind}`, `vocab ${vocab.length}`, `block_size ${meta.block_size}`];
+    if (meta.step !== undefined) bits.push(`step ${meta.step}`);
+    if (meta.val_loss !== undefined && meta.val_loss !== null) bits.push(`val loss ${meta.val_loss}`);
+    $('ckpt-meta').textContent = bits.join(' | ');
+  } catch (e) {
+    $('ckpt-meta').textContent = 'failed to load: ' + e.message;
+  }
+}
+$('model').addEventListener('change', showMeta);
+
+// -- sampling: mirrors LanguageModel.generate() in model.py ------------------------------
+
+function sampleNext(logits, temperature, topK) {
+  // logits: plain array of V scores for one position. Same math as generate(): divide by
+  // temperature, optionally zero out everything below the k-th best score, softmax, sample.
+  let scaled = logits.map(v => v / temperature);
+  if (topK && topK > 0 && topK < scaled.length) {
+    const sorted = [...scaled].sort((a, b) => b - a);
+    const kth = sorted[topK - 1];
+    scaled = scaled.map(v => (v < kth ? -Infinity : v));
+  }
+  const max = Math.max(...scaled.filter(Number.isFinite));
+  const exps = scaled.map(v => (Number.isFinite(v) ? Math.exp(v - max) : 0));
+  const sum = exps.reduce((a, b) => a + b, 0);
+  let r = rng() * sum;
+  for (let i = 0; i < exps.length; i++) {
+    r -= exps[i];
+    if (r <= 0) return i;
+  }
+  return exps.length - 1; // floating-point fallback
+}
+
+async function runGeneration(dir, prompt, maxNewTokens, temperature, topK, onToken) {
+  const { session, vocab, stoi, meta } = await loadModel(dir);
+  const ids = [];
+  if (prompt) {
+    for (const ch of prompt) {
+      if (!stoi.has(ch)) throw new Error(`character ${JSON.stringify(ch)} is not in the vocabulary`);
+      ids.push(stoi.get(ch));
+    }
+  } else {
+    ids.push(0); // same convention as generate_text(): an empty prompt starts from token 0
+  }
+
+  for (let step = 0; step < maxNewTokens; step++) {
+    const cond = ids.slice(-meta.block_size); // crop to the model's context window
+    const T = cond.length;
+    const tensor = new ort.Tensor("int64", BigInt64Array.from(cond.map(BigInt)), [1, T]);
+    const outputs = await session.run({ idx: tensor });
+    const logitsFlat = outputs.logits.data; // Float32Array, shape (1, T, V)
+    const V = vocab.length;
+    const lastRow = Array.from(logitsFlat.slice((T - 1) * V, T * V));
+    const nextId = sampleNext(lastRow, temperature, topK);
+    ids.push(nextId);
+    onToken(vocab[nextId]);
+  }
+  return ids;
+}
+
+async function generate() {
+  const go = $('go'), err = $('err'), out = $('out');
+  err.style.display = 'none';
+  go.disabled = true; go.textContent = 'Loading model...';
+  out.textContent = '';
+  const seedStr = $('seed').value.trim();
+  rng = seedStr ? mulberry32(parseInt(seedStr, 10) >>> 0) : Math.random;
+  try {
+    const prompt = $('prompt').value;
+    out.innerHTML = prompt ? '<span class="prompt-span"></span>' : '';
+    if (prompt) out.querySelector('.prompt-span').textContent = prompt;
+    go.textContent = 'Generating...';
+    await runGeneration(
+      $('model').value, prompt,
+      parseInt($('len').value, 10), parseFloat($('temp').value),
+      parseInt($('topk').value, 10) || 0,
+      (ch) => { out.append(document.createTextNode(ch)); out.scrollTop = out.scrollHeight; },
+    );
+  } catch (e) {
+    err.textContent = e.message;
+    err.style.display = 'block';
+  } finally {
+    go.disabled = false; go.textContent = 'Generate';
+  }
+}
+
+populateModelSelect();
+showMeta();
+</script>
+</body>
+</html>

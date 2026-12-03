@@ -1,0 +1,8 @@
+{
+  "kind": "gpt",
+  "block_size": 64,
+  "vocab_size": 78,
+  "step": 500,
+  "val_loss": 1.669356346130371,
+  "source_checkpoint": "checkpoints/ex2_war_and_peace.pt"
+}
