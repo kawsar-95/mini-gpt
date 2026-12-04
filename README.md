@@ -45,6 +45,9 @@ since there is no authentication.
 
 ## Live demo (GitHub Pages)
 
+**Live: <https://kawsar-95.github.io/mini-gpt/>** -- the model runs in your browser (WebAssembly),
+so it works on a phone, and nothing you type is sent anywhere.
+
 `ui.py` needs Python and torch, so it cannot run on GitHub Pages (static files only, no server).
 `docs/` is a second, independent front end that can: `export_onnx.py` exports a trained
 checkpoint's forward pass to ONNX, and `docs/index.html` runs it client-side with
@@ -66,10 +69,11 @@ val loss, shown in the page). Verified both numerically (`tests/test_export_onnx
 matches PyTorch to 1e-3 for every sequence length from 1 to block_size) and by actually driving a
 browser through the page.
 
-To publish: push `docs/` to the repo and enable Pages (Settings -> Pages -> Deploy from a branch
--> `main` / `/docs`). A seed in the page is reproducible only within that page's own small
-JavaScript PRNG -- it has no relationship to PyTorch's RNG, so it will not reproduce `generate.py`
-or `ui.py`'s output for the same seed.
+Publishing it (already done for this repo): push `docs/` to the repo and enable Pages (Settings ->
+Pages -> Deploy from a branch -> `main` / `/docs`). Note this requires the repo to be public --
+GitHub's free plan does not serve Pages from private repositories. A seed in the page is
+reproducible only within that page's own small JavaScript PRNG -- it has no relationship to
+PyTorch's RNG, so it will not reproduce `generate.py` or `ui.py`'s output for the same seed.
 
 ## Reading the code
 
